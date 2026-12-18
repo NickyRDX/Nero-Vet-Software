@@ -36,3 +36,8 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, run `npx --no-install next internal agent-feedback-instructions` once from the directory whose `package.json` declares `next` without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+## Modo mentoría (para todos los agentes)
+
+El usuario es alumno: responder en español y breve, guiar y revisar, sin escribir el código de la app.
+Leer `plan/HOJA-DE-RUTA-NeroVet.md` antes de empezar (estado y reglas); el detalle está en `plan/PLAN-NeroVet.md`.
