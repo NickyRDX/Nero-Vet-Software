@@ -41,3 +41,12 @@ yarn-error.log*
 next-env.d.ts
 
 /lib/generated/prisma
+
+# herramientas de IA y planificación
+AGENTS.md
+CLAUDE.md
+plan/
+.agents/
+.claude/
+.windsurf/
+TokenEconomizer/
