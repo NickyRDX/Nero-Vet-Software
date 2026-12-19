@@ -1,7 +1,8 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
+// NeroVet · PostgreSQL (Neon). La URL se configura fuera del esquema.
+// Cada clave compuesta exige que ambos registros pertenezcan a la misma clínica.
+// En cada transacción, establecer app.tenant_id y app.member_id desde la sesión autenticada.
+// Las políticas, exclusiones, controles de saldo y auditoría están en las migraciones SQL.
+// Las fechas civiles usan Date. Los instantes usan Timestamptz y se muestran en la zona de la clínica.
 
 generator client {
   provider = "prisma-client"
@@ -10,4 +11,1080 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// Clínicas y acceso
+
+enum MemberRole {
+  ADMIN
+  VETERINARIAN
+  RECEPTIONIST
+}
+
+model Tenant {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  kindeOrgId String?   @unique
+  timeZone   String    @default("America/Argentina/Buenos_Aires")
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+  archivedAt DateTime? @db.Timestamptz(3)
+
+  members         Member[]
+  owners          Owner[]
+  products        Product[]
+  services        Service[]
+  invoices        Invoice[]
+  whatsAppNumbers WhatsAppNumber[]
+  knowledgeDocs   KnowledgeDoc[]
+  subscriptions   Subscription[]
+  branches        Branch[]
+  suppliers       Supplier[]
+  events          AuditEvent[]
+}
+
+/// Una identidad puede tener un rol diferente en cada clínica.
+model Member {
+  tenantId      String     @db.Uuid
+  id            String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kindeUserId   String
+  displayName   String
+  role          MemberRole
+  licenseNumber String?
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @db.Timestamptz(3)
+  disabledAt    DateTime?  @db.Timestamptz(3)
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  records        MedicalRecord[]
+  appointments   Appointment[]
+  stockImports   StockImport[]
+  movements      StockMovement[]
+  sales          Sale[]
+  payments       Payment[]
+  schedule       StaffSchedule[]
+  observations   Observation[]
+  openedSessions CashSession[]   @relation("SessionOpener")
+  closedSessions CashSession[]   @relation("SessionCloser")
+  expenses       Expense[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, kindeUserId])
+}
+
+// Tutores, pacientes e historia clínica
+
+enum IdentityDocument {
+  DNI
+  CUIT
+  CUIL
+  PASSPORT
+}
+
+model Owner {
+  tenantId         String            @db.Uuid
+  id               String            @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName         String
+  /// Nombre normalizado para búsquedas. Conservar la escritura original en fullName.
+  searchName       String
+  /// Los integrantes de una familia pueden compartir teléfono.
+  phoneE164        String?           @db.VarChar(16)
+  email            String?
+  address          String?
+  documentType     IdentityDocument?
+  documentNumber   String?
+  vatConditionCode Int?
+  createdAt        DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime          @updatedAt @db.Timestamptz(3)
+  archivedAt       DateTime?         @db.Timestamptz(3)
+
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  pets          Pet[]
+  sales         Sale[]
+  guardianships PetGuardian[]
+  consents      Surgery[]
+  quotes        Quote[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, documentType, documentNumber])
+  @@index([tenantId, phoneE164])
+  @@index([tenantId, searchName, id])
+}
+
+enum PetSex {
+  FEMALE
+  MALE
+  UNKNOWN
+}
+
+model Pet {
+  tenantId             String    @db.Uuid
+  id                   String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId              String    @db.Uuid
+  name                 String
+  searchName           String
+  species              String
+  breed                String?
+  sex                  PetSex    @default(UNKNOWN)
+  neutered             Boolean?
+  birthDate            DateTime? @db.Date
+  birthDateEstimated   Boolean   @default(false)
+  size                 String?
+  coatColor            String?
+  microchip            String?
+  deceasedOn           DateTime? @db.Date
+  createdAt            DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(3)
+  archivedAt           DateTime? @db.Timestamptz(3)
+  /// Motivo del último cambio de tutor principal, por ejemplo adopción.
+  guardianChangeReason String?
+
+  owner        Owner             @relation(fields: [tenantId, ownerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  records      MedicalRecord[]
+  appointments Appointment[]
+  guardians    PetGuardian[]
+  conditions   PetCondition[]
+  admissions   Hospitalization[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, microchip])
+  @@index([tenantId, ownerId])
+  @@index([tenantId, searchName, id])
+}
+
+enum RecordKind {
+  CONSULTATION
+  SURGERY
+  VACCINATION
+  TREATMENT
+  WEIGHING
+  OTHER
+}
+
+/// Cada corrección agrega una nueva versión para el mismo paciente.
+/// Los partes son inmutables desde su creación.
+model MedicalRecord {
+  tenantId    String     @db.Uuid
+  petId       String     @db.Uuid
+  id          String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authorId    String     @db.Uuid
+  correctsId  String?    @db.Uuid
+  kind        RecordKind
+  occurredAt  DateTime   @db.Timestamptz(3)
+  createdAt   DateTime   @default(now()) @db.Timestamptz(3)
+  weightGrams Int?
+  notes       String
+  diagnosis   String?
+  treatment   String?
+  followUpOn  DateTime?  @db.Date
+
+  pet           Pet            @relation(fields: [tenantId, petId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  author        Member         @relation(fields: [tenantId, authorId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  corrects      MedicalRecord? @relation("RecordCorrection", fields: [tenantId, petId, correctsId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+  correction    MedicalRecord? @relation("RecordCorrection")
+  vaccinations  Vaccination[]
+  prescriptions Prescription[]
+  labOrders     LabOrder[]
+  surgeries     Surgery[]
+
+  @@id([tenantId, petId, id])
+  @@unique([tenantId, petId, correctsId])
+  @@index([tenantId, petId, occurredAt(sort: Desc), id])
+  @@index([tenantId, authorId])
+}
+
+// Agenda
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+/// La exclusión GiST impide solapamientos por clínica y profesional
+/// con tstzrange(startsAt, endsAt, '[)'). Los turnos cancelados liberan el horario.
+model Appointment {
+  tenantId           String            @db.Uuid
+  id                 String            @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  petId              String            @db.Uuid
+  practitionerId     String            @db.Uuid
+  startsAt           DateTime          @db.Timestamptz(3)
+  endsAt             DateTime          @db.Timestamptz(3)
+  status             AppointmentStatus @default(SCHEDULED)
+  reason             String
+  cancellationReason String?
+  createdAt          DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime          @updatedAt @db.Timestamptz(3)
+  branchId           String            @db.Uuid
+
+  pet          Pet                 @relation(fields: [tenantId, petId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  practitioner Member              @relation(fields: [tenantId, practitionerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  request      AppointmentRequest?
+  branch       Branch              @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, branchId, startsAt])
+  @@index([tenantId, startsAt])
+  @@index([tenantId, practitionerId, startsAt])
+  @@index([tenantId, petId, startsAt])
+}
+
+// Inventario y catálogo. Los importes están en centavos de ARS.
+// Las cantidades admiten fracciones de la unidad base de cada producto.
+
+enum StockUnit {
+  UNIT
+  GRAM
+  MILLILITER
+}
+
+model Product {
+  tenantId       String    @db.Uuid
+  id             String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sku            String
+  name           String
+  unit           StockUnit
+  minimumStock   Decimal?  @db.Decimal(18, 4)
+  maximumStock   Decimal?  @db.Decimal(18, 4)
+  unitPriceCents BigInt
+  unitCostCents  BigInt
+  vatRatePercent Decimal   @db.Decimal(5, 2)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  archivedAt     DateTime? @db.Timestamptz(3)
+
+  tenant     Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  movements  StockMovement[]
+  items      SaleItem[]
+  lots       StockLot[]
+  purchases  PurchaseItem[]
+  quoteItems QuoteItem[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, sku])
+  @@index([tenantId, name])
+}
+
+/// Registrar el lote al confirmar la vista previa, junto con sus movimientos.
+model StockImport {
+  tenantId       String   @db.Uuid
+  id             String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  confirmedById  String   @db.Uuid
+  idempotencyKey String
+  fileName       String
+  confirmedAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  confirmedBy Member          @relation(fields: [tenantId, confirmedById], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  movements   StockMovement[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, confirmedById])
+}
+
+enum MovementKind {
+  RECEIPT
+  ADJUSTMENT
+  CONSUMPTION
+  SALE
+  REVERSAL
+  LOSS
+}
+
+/// Existencias = suma de quantityDelta. Los egresos llevan signo negativo.
+/// El saldo del lote se actualiza en la misma transacción que el movimiento.
+model StockMovement {
+  tenantId       String       @db.Uuid
+  productId      String       @db.Uuid
+  id             String       @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  memberId       String       @db.Uuid
+  kind           MovementKind
+  quantityDelta  Decimal      @db.Decimal(18, 4)
+  reason         String?
+  importId       String?      @db.Uuid
+  importRow      Int?
+  saleItemId     String?      @db.Uuid
+  reversesId     String?      @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  lotId          String       @db.Uuid
+  purchaseItemId String?      @db.Uuid
+
+  product      Product        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  member       Member         @relation(fields: [tenantId, memberId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  stockImport  StockImport?   @relation(fields: [tenantId, importId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  saleItem     SaleItem?      @relation(fields: [tenantId, productId, saleItemId], references: [tenantId, productId, id], onDelete: Restrict, onUpdate: Restrict)
+  reverses     StockMovement? @relation("StockReversal", fields: [tenantId, productId, reversesId], references: [tenantId, productId, id], onDelete: Restrict, onUpdate: Restrict)
+  reversal     StockMovement? @relation("StockReversal")
+  lot          StockLot       @relation(fields: [tenantId, productId, lotId], references: [tenantId, productId, id], onDelete: Restrict, onUpdate: Restrict)
+  purchaseItem PurchaseItem?  @relation(fields: [tenantId, productId, purchaseItemId], references: [tenantId, productId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, productId, id])
+  @@unique([tenantId, productId, reversesId])
+  @@unique([tenantId, importId, importRow])
+  @@index([tenantId, productId, lotId])
+  @@index([tenantId, productId, purchaseItemId])
+  @@index([tenantId, productId, createdAt(sort: Desc)])
+  @@index([tenantId, productId, saleItemId])
+  @@index([tenantId, memberId])
+}
+
+model Service {
+  tenantId       String    @db.Uuid
+  id             String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String
+  unitPriceCents BigInt
+  unitCostCents  BigInt
+  vatRatePercent Decimal   @db.Decimal(5, 2)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  archivedAt     DateTime? @db.Timestamptz(3)
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  items      SaleItem[]
+  quoteItems QuoteItem[]
+
+  @@id([tenantId, id])
+  @@index([tenantId, name])
+}
+
+// Ventas y caja
+
+model Sale {
+  tenantId       String    @db.Uuid
+  id             String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sellerId       String    @db.Uuid
+  ownerId        String?   @db.Uuid
+  idempotencyKey String
+  totalCents     BigInt
+  soldAt         DateTime  @default(now()) @db.Timestamptz(3)
+  voidedAt       DateTime? @db.Timestamptz(3)
+  voidReason     String?
+  dueOn          DateTime? @db.Date
+  branchId       String    @db.Uuid
+  quoteId        String?   @db.Uuid
+
+  seller   Member     @relation(fields: [tenantId, sellerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  owner    Owner?     @relation(fields: [tenantId, ownerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  items    SaleItem[]
+  payments Payment[]
+  invoices Invoice[]
+  branch   Branch     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  quote    Quote?     @relation(fields: [tenantId, quoteId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@unique([tenantId, branchId, id])
+  @@unique([tenantId, quoteId])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, branchId, soldAt])
+  @@index([tenantId, soldAt])
+  @@index([tenantId, ownerId, soldAt])
+  @@index([tenantId, sellerId])
+}
+
+/// Conservar los valores históricos aunque cambie el catálogo.
+/// Precio final con IVA incluido. El descuento se aplica al total de la línea.
+model SaleItem {
+  tenantId       String     @db.Uuid
+  id             String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  saleId         String     @db.Uuid
+  lineNumber     Int
+  productId      String?    @db.Uuid
+  serviceId      String?    @db.Uuid
+  description    String
+  quantity       Decimal    @db.Decimal(18, 4)
+  unit           StockUnit?
+  unitPriceCents BigInt
+  unitCostCents  BigInt
+  vatRatePercent Decimal    @db.Decimal(5, 2)
+  vatCents       BigInt
+  discountCents  BigInt     @default(0)
+  totalCents     BigInt
+
+  sale      Sale            @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  product   Product?        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  service   Service?        @relation(fields: [tenantId, serviceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  movements StockMovement[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, saleId, lineNumber])
+  @@unique([tenantId, productId, id])
+  @@index([tenantId, serviceId])
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  BANK_TRANSFER
+  DIGITAL_WALLET
+  OTHER
+}
+
+enum PaymentKind {
+  COLLECTION
+  REFUND
+}
+
+/// El saldo de cuenta corriente es el total de la venta menos los cobros netos.
+model Payment {
+  tenantId       String        @db.Uuid
+  id             String        @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  saleId         String        @db.Uuid
+  memberId       String        @db.Uuid
+  kind           PaymentKind
+  method         PaymentMethod
+  amountCents    BigInt
+  idempotencyKey String
+  paidAt         DateTime      @default(now()) @db.Timestamptz(3)
+  branchId       String        @db.Uuid
+  cashSessionId  String?       @db.Uuid
+
+  sale        Sale         @relation(fields: [tenantId, branchId, saleId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  member      Member       @relation(fields: [tenantId, memberId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  cashSession CashSession? @relation(fields: [tenantId, branchId, cashSessionId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, branchId, cashSessionId])
+  @@index([tenantId, saleId])
+  @@index([tenantId, paidAt])
+  @@index([tenantId, memberId])
+}
+
+// Comprobantes ARCA. Una factura por venta y ambiente, con notas de crédito asociadas.
+
+enum FiscalEnvironment {
+  TEST
+  PRODUCTION
+}
+
+enum FiscalStatus {
+  PENDING
+  UNDER_REVIEW
+  ISSUED
+  REJECTED
+}
+
+enum VoucherType {
+  INVOICE_A
+  INVOICE_B
+  INVOICE_C
+  CREDIT_NOTE_A
+  CREDIT_NOTE_B
+  CREDIT_NOTE_C
+}
+
+/// Factura con venta de origen o nota de crédito contra una factura emitida.
+/// Si la respuesta es incierta, consultar el estado antes de volver a emitir.
+model Invoice {
+  tenantId                  String            @db.Uuid
+  environment               FiscalEnvironment @default(TEST)
+  id                        String            @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  saleId                    String?           @db.Uuid
+  originalId                String?           @db.Uuid
+  idempotencyKey            String
+  issuerCuit                String            @db.VarChar(11)
+  issuerName                String
+  issuerVatConditionCode    Int
+  pointOfSale               Int
+  type                      VoucherType
+  number                    BigInt?
+  status                    FiscalStatus      @default(PENDING)
+  recipientName             String?
+  recipientDocumentType     IdentityDocument?
+  recipientDocumentNumber   String?
+  recipientVatConditionCode Int
+  netCents                  BigInt
+  vatCents                  BigInt
+  totalCents                BigInt
+  issueDate                 DateTime          @db.Date
+  cae                       String?
+  caeExpiresOn              DateTime?         @db.Date
+  rejectionReason           String?
+  createdAt                 DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime          @updatedAt @db.Timestamptz(3)
+  otherTaxesCents           BigInt            @default(0)
+  exemptCents               BigInt            @default(0)
+  nonTaxableCents           BigInt            @default(0)
+
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sale        Sale?     @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  original    Invoice?  @relation("CreditNotes", fields: [tenantId, environment, originalId], references: [tenantId, environment, id], onDelete: Restrict, onUpdate: Restrict)
+  creditNotes Invoice[] @relation("CreditNotes")
+
+  @@id([tenantId, environment, id])
+  @@unique([tenantId, environment, saleId])
+  @@unique([tenantId, environment, idempotencyKey])
+  @@unique([tenantId, environment, issuerCuit, pointOfSale, type, number], map: "Invoice_fiscal_number_key")
+  @@index([tenantId, environment, originalId])
+  @@index([tenantId, environment, status, createdAt])
+}
+
+// WhatsApp y solicitudes de turno
+
+model WhatsAppNumber {
+  tenantId        String    @db.Uuid
+  id              String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerPhoneId String    @unique
+  phoneE164       String    @unique @db.VarChar(16)
+  disabledAt      DateTime? @db.Timestamptz(3)
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  conversations Conversation[]
+
+  @@id([tenantId, id])
+}
+
+model Conversation {
+  tenantId         String    @db.Uuid
+  id               String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  numberId         String    @db.Uuid
+  contactPhoneE164 String    @db.VarChar(16)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  needsHumanAt     DateTime? @db.Timestamptz(3)
+
+  number   WhatsAppNumber @relation(fields: [tenantId, numberId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  messages Message[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, numberId, contactPhoneE164])
+  @@index([tenantId, needsHumanAt])
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+model Message {
+  tenantId       String           @db.Uuid
+  id             String           @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String           @db.Uuid
+  waMessageId    String
+  direction      MessageDirection
+  body           String?
+  sentAt         DateTime         @db.Timestamptz(3)
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  urgent         Boolean?
+  processedAt    DateTime?        @db.Timestamptz(3)
+  tokensUsed     Int?
+  costUsd        Decimal?         @db.Decimal(14, 8)
+
+  conversation Conversation        @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  request      AppointmentRequest?
+
+  @@id([tenantId, id])
+  @@unique([tenantId, waMessageId])
+  @@index([tenantId, conversationId, sentAt, id])
+  @@index([tenantId, createdAt])
+}
+
+/// El mensaje genera una solicitud. El personal la vincula a un turno al confirmarla.
+model AppointmentRequest {
+  tenantId      String    @db.Uuid
+  messageId     String    @db.Uuid
+  appointmentId String?   @db.Uuid
+  preferredTime String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  declinedAt    DateTime? @db.Timestamptz(3)
+
+  message     Message      @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  appointment Appointment? @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, messageId])
+  @@unique([tenantId, appointmentId])
+  @@index([tenantId, createdAt])
+}
+
+model KnowledgeDoc {
+  tenantId    String    @db.Uuid
+  id          String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title       String
+  contentHash String
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  archivedAt  DateTime? @db.Timestamptz(3)
+
+  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  chunks DocChunk[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, contentHash])
+}
+
+/// F9: agregar la columna vector e índice al elegir el modelo y la dimensión del embedding.
+model DocChunk {
+  tenantId   String @db.Uuid
+  documentId String @db.Uuid
+  position   Int
+  content    String
+
+  document KnowledgeDoc @relation(fields: [tenantId, documentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, documentId, position])
+}
+
+// Suscripciones de clínicas
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  PAUSED
+  CANCELLED
+  EXPIRED
+}
+
+model Subscription {
+  tenantId               String             @db.Uuid
+  id                     String             @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerSubscriptionId String?            @unique
+  planCode               String
+  status                 SubscriptionStatus @default(PENDING)
+  memberLimit            Int
+  monthlyMessageLimit    Int
+  monthlyTokenLimit      BigInt
+  createdAt              DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime           @updatedAt @db.Timestamptz(3)
+  validUntil             DateTime?          @db.Timestamptz(3)
+
+  tenant Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  events SubscriptionEvent[]
+
+  @@id([tenantId, id])
+  @@index([tenantId, status, validUntil])
+}
+
+model SubscriptionEvent {
+  tenantId          String    @db.Uuid
+  subscriptionId    String    @db.Uuid
+  providerEventId   String
+  eventType         String
+  providerPaymentId String?
+  receivedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt       DateTime? @db.Timestamptz(3)
+
+  subscription Subscription @relation(fields: [tenantId, subscriptionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, providerEventId])
+  @@index([tenantId, subscriptionId, receivedAt])
+}
+
+// Sedes, personal y tutores
+
+model Branch {
+  tenantId   String    @db.Uuid
+  id         String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  address    String?
+  archivedAt DateTime? @db.Timestamptz(3)
+
+  tenant       Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  appointments Appointment[]
+  schedules    StaffSchedule[]
+  cages        Cage[]
+  warehouses   Warehouse[]
+  sales        Sale[]
+  cashSessions CashSession[]
+  expenses     Expense[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, name])
+}
+
+enum ScheduleKind {
+  SHIFT
+  VACATION
+  ABSENCE
+}
+
+model StaffSchedule {
+  tenantId String       @db.Uuid
+  id       String       @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind     ScheduleKind
+  startsAt DateTime     @db.Timestamptz(3)
+  endsAt   DateTime     @db.Timestamptz(3)
+  memberId String       @db.Uuid
+  branchId String       @db.Uuid
+
+  member Member @relation(fields: [tenantId, memberId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  branch Branch @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, branchId, startsAt])
+}
+
+enum GuardianRole {
+  PRIMARY
+  CO_GUARDIAN
+  AUTHORIZED
+}
+
+model PetGuardian {
+  tenantId String       @db.Uuid
+  id       String       @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  role     GuardianRole
+  startsAt DateTime     @default(now()) @db.Timestamptz(3)
+  endsAt   DateTime?    @db.Timestamptz(3)
+  reason   String?
+  petId    String       @db.Uuid
+  ownerId  String       @db.Uuid
+
+  pet   Pet   @relation(fields: [tenantId, petId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  owner Owner @relation(fields: [tenantId, ownerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, ownerId, endsAt])
+}
+
+// Atención clínica. Los detalles clínicos se vinculan a una versión del parte.
+
+enum ConditionKind {
+  ALLERGY
+  CHRONIC
+  HISTORY
+}
+
+model PetCondition {
+  tenantId     String        @db.Uuid
+  id           String        @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind         ConditionKind
+  description  String
+  identifiedOn DateTime?     @db.Date
+  resolvedOn   DateTime?     @db.Date
+  petId        String        @db.Uuid
+
+  pet Pet @relation(fields: [tenantId, petId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, petId, kind])
+}
+
+model Vaccination {
+  tenantId     String    @db.Uuid
+  id           String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  vaccine      String
+  manufacturer String
+  lotNumber    String
+  expiresOn    DateTime  @db.Date
+  dose         String
+  nextDoseOn   DateTime? @db.Date
+  petId        String    @db.Uuid
+  recordId     String    @db.Uuid
+
+  record MedicalRecord @relation(fields: [tenantId, petId, recordId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, nextDoseOn])
+  @@index([tenantId, petId, recordId])
+}
+
+model Prescription {
+  tenantId     String    @db.Uuid
+  id           String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  medication   String
+  dose         String
+  frequency    String
+  route        String
+  startsOn     DateTime  @db.Date
+  endsOn       DateTime? @db.Date
+  instructions String?
+  petId        String    @db.Uuid
+  recordId     String    @db.Uuid
+
+  record MedicalRecord @relation(fields: [tenantId, petId, recordId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, petId, recordId])
+}
+
+model Cage {
+  tenantId String @db.Uuid
+  id       String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code     String
+  branchId String @db.Uuid
+
+  branch     Branch            @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  admissions Hospitalization[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, branchId, code])
+}
+
+model Hospitalization {
+  tenantId       String    @db.Uuid
+  id             String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  admittedAt     DateTime  @db.Timestamptz(3)
+  dischargedAt   DateTime? @db.Timestamptz(3)
+  reason         String
+  dischargeNotes String?
+  petId          String    @db.Uuid
+  cageId         String    @db.Uuid
+
+  pet          Pet           @relation(fields: [tenantId, petId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  cage         Cage          @relation(fields: [tenantId, cageId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  observations Observation[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, petId, id])
+}
+
+model Observation {
+  tenantId          String   @db.Uuid
+  id                String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  observedAt        DateTime @default(now()) @db.Timestamptz(3)
+  notes             String
+  petId             String   @db.Uuid
+  hospitalizationId String   @db.Uuid
+  authorId          String   @db.Uuid
+
+  hospitalization Hospitalization @relation(fields: [tenantId, petId, hospitalizationId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+  author          Member          @relation(fields: [tenantId, authorId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, petId, hospitalizationId, observedAt])
+}
+
+model LabOrder {
+  tenantId   String   @db.Uuid
+  id         String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  testName   String
+  orderedAt  DateTime @default(now()) @db.Timestamptz(3)
+  laboratory String?
+  petId      String   @db.Uuid
+  recordId   String   @db.Uuid
+
+  record  MedicalRecord @relation(fields: [tenantId, petId, recordId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+  results LabResult[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, petId, id])
+  @@index([tenantId, petId, recordId])
+}
+
+model LabResult {
+  tenantId      String   @db.Uuid
+  id            String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportedAt    DateTime @db.Timestamptz(3)
+  result        String
+  attachmentKey String?
+  petId         String   @db.Uuid
+  orderId       String   @db.Uuid
+
+  order LabOrder @relation(fields: [tenantId, petId, orderId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, petId, orderId])
+}
+
+model Surgery {
+  tenantId      String   @db.Uuid
+  id            String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  procedure     String
+  consentKey    String
+  consentedAt   DateTime @db.Timestamptz(3)
+  anesthesia    String
+  followUpNotes String?
+  petId         String   @db.Uuid
+  recordId      String   @db.Uuid
+  guardianId    String   @db.Uuid
+
+  record   MedicalRecord @relation(fields: [tenantId, petId, recordId], references: [tenantId, petId, id], onDelete: Restrict, onUpdate: Restrict)
+  guardian Owner         @relation(fields: [tenantId, guardianId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, guardianId])
+  @@index([tenantId, petId, recordId])
+}
+
+// Abastecimiento e inventario por depósito
+
+model Warehouse {
+  tenantId String @db.Uuid
+  id       String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name     String
+  branchId String @db.Uuid
+
+  branch Branch     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  lots   StockLot[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, branchId, name])
+}
+
+model StockLot {
+  tenantId    String    @db.Uuid
+  id          String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Cadena vacía para productos sin identificación de lote.
+  lotNumber   String    @default("")
+  expiresOn   DateTime? @db.Date
+  /// Sólo lo modifica el disparador de movimientos.
+  balance     Decimal   @default(0) @db.Decimal(18, 4)
+  warehouseId String    @db.Uuid
+  productId   String    @db.Uuid
+
+  warehouse Warehouse       @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  product   Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  movements StockMovement[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, productId, id])
+  @@unique([tenantId, warehouseId, productId, lotNumber])
+  @@index([tenantId, expiresOn])
+}
+
+model Supplier {
+  tenantId  String  @db.Uuid
+  id        String  @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  cuit      String? @db.VarChar(11)
+  phoneE164 String? @db.VarChar(16)
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  purchases Purchase[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, cuit])
+}
+
+model Purchase {
+  tenantId    String   @db.Uuid
+  id          String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference   String
+  purchasedAt DateTime @default(now()) @db.Timestamptz(3)
+  supplierId  String   @db.Uuid
+
+  supplier Supplier       @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  items    PurchaseItem[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, supplierId, reference])
+  @@index([tenantId, purchasedAt])
+}
+
+model PurchaseItem {
+  tenantId      String  @db.Uuid
+  id            String  @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  quantity      Decimal @db.Decimal(18, 4)
+  unitCostCents BigInt
+  purchaseId    String  @db.Uuid
+  productId     String  @db.Uuid
+
+  receipts StockMovement[]
+  purchase Purchase        @relation(fields: [tenantId, purchaseId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  product  Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@unique([tenantId, productId, id])
+  @@index([tenantId, purchaseId])
+}
+
+// Caja, gastos, presupuestos y cuenta corriente
+
+model CashSession {
+  tenantId      String    @db.Uuid
+  id            String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  register      String
+  openedAt      DateTime  @default(now()) @db.Timestamptz(3)
+  closedAt      DateTime? @db.Timestamptz(3)
+  openingCents  BigInt
+  countedCents  BigInt?
+  /// Calculado al cerrar. La diferencia de arqueo es contado menos esperado.
+  expectedCents BigInt?
+  branchId      String    @db.Uuid
+  openedById    String    @db.Uuid
+  closedById    String?   @db.Uuid
+
+  branch   Branch    @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  openedBy Member    @relation("SessionOpener", fields: [tenantId, openedById], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  closedBy Member?   @relation("SessionCloser", fields: [tenantId, closedById], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  payments Payment[]
+  expenses Expense[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, branchId, id])
+  @@index([tenantId, branchId, openedAt])
+}
+
+model Expense {
+  tenantId       String        @db.Uuid
+  id             String        @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  description    String
+  amountCents    BigInt
+  method         PaymentMethod
+  paidAt         DateTime      @default(now()) @db.Timestamptz(3)
+  idempotencyKey String
+  branchId       String        @db.Uuid
+  cashSessionId  String?       @db.Uuid
+  memberId       String        @db.Uuid
+
+  branch      Branch       @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  cashSession CashSession? @relation(fields: [tenantId, branchId, cashSessionId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  member      Member       @relation(fields: [tenantId, memberId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, branchId, paidAt])
+  @@index([tenantId, branchId, cashSessionId])
+}
+
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+model Quote {
+  tenantId   String      @db.Uuid
+  id         String      @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  status     QuoteStatus @default(DRAFT)
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+  validUntil DateTime    @db.Timestamptz(3)
+  ownerId    String      @db.Uuid
+
+  sales Sale[]
+  owner Owner       @relation(fields: [tenantId, ownerId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  items QuoteItem[]
+
+  @@id([tenantId, id])
+  @@index([tenantId, ownerId, createdAt])
+}
+
+model QuoteItem {
+  tenantId       String  @db.Uuid
+  id             String  @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  description    String
+  quantity       Decimal @db.Decimal(18, 4)
+  unitPriceCents BigInt
+  quoteId        String  @db.Uuid
+  productId      String? @db.Uuid
+  serviceId      String? @db.Uuid
+
+  quote   Quote    @relation(fields: [tenantId, quoteId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  product Product? @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  service Service? @relation(fields: [tenantId, serviceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, quoteId])
+}
+
+// Auditoría de cambios. Sólo claves y nombres de campos, sin copiar contenido clínico.
+
+model AuditEvent {
+  tenantId      String   @db.Uuid
+  id            String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId       String?  @db.Uuid
+  databaseUser  String
+  tableName     String
+  operation     String
+  recordKey     Json
+  changedFields String[]
+  occurredAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, id])
+  @@index([tenantId, occurredAt])
+  @@index([tenantId, tableName, occurredAt])
 }
