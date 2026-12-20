@@ -203,8 +203,8 @@ enum AppointmentStatus {
   NO_SHOW
 }
 
-/// La exclusión GiST impide solapamientos por clínica y profesional
-/// con tstzrange(startsAt, endsAt, '[)'). Los turnos cancelados liberan el horario.
+/// La migración "evitar_superposicion_turnos" reserva [inicio, fin) por clínica y profesional.
+/// Un turno cancelado libera el horario. Cambiar de sucursal no libera al profesional.
 model Appointment {
   tenantId           String            @db.Uuid
   id                 String            @default(dbgenerated("gen_random_uuid()")) @db.Uuid
