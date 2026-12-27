@@ -26,3 +26,16 @@ export async function getMember(tenantId: string, kindeUserId: string) {
   }
   return miembro;
 }
+// Membresía de un usuario en la clínica de una organización de Kinde.
+// Recibe el orgCode de Kinde (no el id de la clínica) y devuelve la membresía o null.
+export async function getMemberByOrg(orgCode: string, kindeUserId: string){
+  const clinica = await prisma.tenant.findUnique({
+    where: {
+      kindeOrgId: orgCode,
+    }
+  })
+  if(clinica === null || clinica.archivedAt !== null){
+    return null
+  }
+  return getMember(clinica.id, kindeUserId)
+}
