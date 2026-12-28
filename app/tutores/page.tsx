@@ -3,6 +3,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { puede } from "@/modules/clinic/rules";
 import { getMiembroActual } from "@/modules/clinic/session";
 import { listOwners } from "@/modules/patients/service";
+import { FormTutor } from "./form-tutor";
 
 export default function TutoresPage() {
   return (
@@ -27,6 +28,7 @@ async function TutoresContent() {
   return (
     <main>
       <h1>Tutores</h1>
+      <FormTutor />
       <ul>
         {tutores.map((tutor) => (
           <li key={tutor.id}>{tutor.fullName}</li>
