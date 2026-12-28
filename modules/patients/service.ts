@@ -1,13 +1,11 @@
-import { prisma } from "@/server/db";
+import { dbDeClinica } from "@/server/db-clinica";
 
 // Devuelve los tutores de UNA clínica, ordenados por nombre.
 // tenantId: el id de la clínica (texto). Viene de la sesión.
 export async function listOwners(tenantId: string) {
-  // findMany: trae una lista. where: cuáles. orderBy: en qué orden ("asc" = de la A a la Z).
-  return await prisma.owner.findMany({
-    where: {
-      tenantId: tenantId
-    },
+  // findMany: trae una lista. orderBy: en qué orden ("asc" = de la A a la Z).
+  // No hace falta "where": dbDeClinica agrega el de la clínica.
+  return await dbDeClinica(tenantId).owner.findMany({
     orderBy: {
       fullName: "asc"
     }
@@ -24,7 +22,7 @@ export async function createOwner(tenantId: string, fullName: string) {
     .toLowerCase(); // pasa todo a minúsculas
 
   // create: inserta una fila nueva. data: los valores de cada columna.
-  return await prisma.owner.create({
+  return await dbDeClinica(tenantId).owner.create({
     data: {
       tenantId: tenantId,
       fullName: fullName,
