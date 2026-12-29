@@ -7,9 +7,9 @@ export async function listOwners(tenantId: string) {
   // No hace falta "where": dbDeClinica agrega el de la clínica.
   return await dbDeClinica(tenantId).owner.findMany({
     orderBy: {
-      fullName: "asc"
-    }
-  })
+      fullName: "asc",
+    },
+  });
 }
 
 // Guarda un tutor nuevo en UNA clínica.
@@ -26,7 +26,31 @@ export async function createOwner(tenantId: string, fullName: string) {
     data: {
       tenantId: tenantId,
       fullName: fullName,
-      searchName: searchName
-    }
-  })
+      searchName: searchName,
+    },
+  });
+}
+
+export async function updateOwner(
+  tenantId: string,
+  id: string,
+  fullName: string,
+) {
+  const searchName = fullName
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+
+  return await dbDeClinica(tenantId).owner.update({
+    where: {
+      tenantId_id: {
+        tenantId: tenantId,
+        id: id,
+      },
+    },
+    data: {
+      fullName: fullName,
+      searchName: searchName,
+    },
+  });
 }
